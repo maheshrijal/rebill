@@ -60,6 +60,12 @@ export function escapeHtml(str) {
 export function setEmailLink(id, email) {
     const el = document.getElementById(id);
     if (!el) return;
+    // Only link plain addresses: a "?" or "&" would let the text add CC,
+    // subject or body fields to the mailto: link
+    if (email && email.trim() && !/^[^\s?&#/:]+@[^\s?&#/:]+$/.test(email.trim())) {
+        el.textContent = email.trim();
+        return;
+    }
     if (email && email.trim()) {
         el.innerHTML = '';
         const link = document.createElement('a');
@@ -84,8 +90,8 @@ export function setPhoneLink(id, phone) {
     if (phone && phone.trim()) {
         el.innerHTML = '';
         const link = document.createElement('a');
-        // Remove spaces and special chars for tel: link
-        const cleanPhone = phone.trim().replace(/[\s\-\(\)]/g, '');
+        // Keep only what a tel: link can dial
+        const cleanPhone = phone.trim().replace(/[^\d+*#,;]/g, '');
         link.href = `tel:${cleanPhone}`;
         link.textContent = phone.trim();
         link.style.color = 'inherit';

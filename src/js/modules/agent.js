@@ -529,6 +529,7 @@ export function getWebMcpTools(api) {
             title: 'Generate invoice',
             description: 'Fill the form (if fields are given), validate, show the invoice preview and save it to the user\'s local history, replacing any saved invoice with the same number. Call with no fields to generate what is already in the form. Then call download_invoice_pdf to save the PDF.',
             inputSchema: fillSchema,
+            annotations: { destructiveHint: true },
             execute: async (args) => {
                 const { input, options } = splitMode(args);
                 const hasInput = Object.keys(input).length > 0;

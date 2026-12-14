@@ -36,6 +36,8 @@ import { createAgentApi, registerWebMcpTools, parsePrefillHash } from './modules
 // Constants
 const LAST_NUMBER_KEY = 'invoice.lastNumber';
 const DRAFT_BACKUPS_KEY = 'invoice.draft.backups';
+// Set while the form holds what a link or agent wrote and the user has not edited it
+const AGENT_FILLED_KEY = 'invoice.draft.agentFilled';
 const MAX_DRAFT_BACKUPS = 5;
 const DRAFT_BACKUP_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -85,7 +87,7 @@ function generateBill() {
     const backups = getDraftBackups();
     showStatus(`Invoice ${data.invoice.number} generated. Use Download PDF to save it.`, {
         type: 'success',
-        action: backupMadeThisVisit && backups.length > 0 ? restoreAction() : undefined
+        action: localStorage.getItem(AGENT_FILLED_KEY) && backups.length > 0 ? restoreAction() : undefined
     });
     data.meta.showInvoice = true;
     saveDraft(data);
@@ -112,6 +114,7 @@ function applyData(data, context = {}) {
     }
     markInvalidFields([]);
     if (context.source === 'agent') {
+        localStorage.setItem(AGENT_FILLED_KEY, '1');
         showStatus('The form was filled in by an agent. Check it before you send the invoice.', {
             type: 'info',
             action: context.backedUp ? restoreAction() : undefined
@@ -158,6 +161,7 @@ function resetDraft() {
  */
 function resetForm() {
     clearDraft();
+    localStorage.removeItem(AGENT_FILLED_KEY);
     clearStatus();
     markInvalidFields([]);
     hidePreview();
@@ -195,6 +199,8 @@ function resetForm() {
 function attachEventHandlers() {
     const form = document.getElementById('billForm');
     form.addEventListener('input', () => {
+        // Once the user edits it, the draft is theirs and worth backing up
+        localStorage.removeItem(AGENT_FILLED_KEY);
         if (isApplyingData) return;
         const shouldRender = isInvoiceVisible();
         syncFromForm({ render: shouldRender });
@@ -345,8 +351,6 @@ function draftHasContent(draft) {
     return text.some((value) => String(value ?? '').trim() !== '');
 }
 
-// Set once a backup is made, so later messages can offer to restore it
-let backupMadeThisVisit = false;
 
 /**
  * Drafts saved before a link or an agent replaced the form, newest first.
@@ -378,20 +382,19 @@ function setDraftBackups(backups) {
 
 /**
  * Keep a copy of the current draft before it is replaced, unless it is
- * empty or the same as the newest copy already kept.
- * @returns {boolean} True if the form had a draft worth keeping, now kept
+ * empty, the same as the newest copy, or something a link or agent wrote
+ * that the user never touched (so repeated agent fills cannot push the
+ * user's own draft out of the list).
+ * @returns {boolean} True if a draft of the user's is kept
  */
 function backupDraft() {
     const draft = getDataFromFormSafe();
+    if (localStorage.getItem(AGENT_FILLED_KEY)) return getDraftBackups().length > 0;
     if (!draftHasContent(draft)) return false;
     const backups = getDraftBackups();
     const comparable = (value) => JSON.stringify({ ...value, meta: undefined, totals: undefined });
-    if (backups[0] && comparable(backups[0].draft) === comparable(draft)) {
-        backupMadeThisVisit = true;
-        return true;
-    }
+    if (backups[0] && comparable(backups[0].draft) === comparable(draft)) return true;
     setDraftBackups([{ savedAt: Date.now(), draft }, ...backups]);
-    backupMadeThisVisit = true;
     return true;
 }
 
@@ -415,6 +418,7 @@ function restorePreviousDraft() {
     const previous = latest.draft;
     const wasShowing = Boolean(previous.meta?.showInvoice);
     applyData(previous);
+    localStorage.removeItem(AGENT_FILLED_KEY);
     if (wasShowing) {
         renderInvoice(syncFromForm({ showInvoice: true }));
     } else {

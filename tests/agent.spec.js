@@ -165,13 +165,13 @@ test.describe('window.rebill API', () => {
         expect(download.suggestedFilename()).toBe('Invoice-AG-007.pdf');
     });
 
-    test('reset clears the form without a dialog and keeps a backup', async ({ page }) => {
-        await page.evaluate((input) => window.rebill.generate(input), invoiceInput);
+    test('reset clears the form without a dialog and keeps the user\'s draft', async ({ page }) => {
+        await page.fill('#sellerName', 'Typed By User');
         await page.evaluate(() => window.rebill.reset());
         await expect(page.locator('#sellerName')).toHaveValue('');
         await expect(page.locator('#invoice')).toBeHidden();
         const backups = await page.evaluate(() => JSON.parse(localStorage.getItem('invoice.draft.backups')));
-        expect(backups[0].draft.seller.name).toBe('Agent Seller Co');
+        expect(backups[0].draft.seller.name).toBe('Typed By User');
     });
 
     test('merge mode moves on to the next number and today for a new invoice', async ({ page }) => {
@@ -395,7 +395,7 @@ test.describe('Prefill links', () => {
         await expect(page.locator('#sellerName')).toHaveValue('Tom&mode=merge Ltd');
     });
 
-    test('after two links, restoring twice brings back the original draft', async ({ page }) => {
+    test('after two links, restoring brings back the original draft', async ({ page }) => {
         await page.reload();
         await page.fill('#billToName', 'ORIGINAL');
         await page.goto('/#invoice=' + encodeURIComponent(JSON.stringify({ billTo: { name: 'LINK A' } })));
@@ -403,10 +403,20 @@ test.describe('Prefill links', () => {
         await page.goto('/#invoice=' + encodeURIComponent(JSON.stringify({ billTo: { name: 'LINK B' } })));
         await expect(page.locator('#billToName')).toHaveValue('LINK B');
 
-        await page.getByRole('button', { name: 'Restore previous draft' }).click();
-        await expect(page.locator('#billToName')).toHaveValue('LINK A');
+        // Link A was never edited by the user, so it is not kept over ORIGINAL
         await page.getByRole('button', { name: 'Restore previous draft' }).click();
         await expect(page.locator('#billToName')).toHaveValue('ORIGINAL');
+    });
+
+    test('repeated agent fills do not push out the user\'s own draft', async ({ page }) => {
+        await page.reload();
+        await page.waitForFunction(() => window.rebill);
+        await page.fill('#billToName', 'ORIGINAL');
+        for (let i = 0; i < 7; i++) {
+            await page.evaluate((n) => window.rebill.fill({ billTo: { name: `F${n}` } }), i);
+        }
+        const names = await page.evaluate(() => JSON.parse(localStorage.getItem('invoice.draft.backups')).map((b) => b.draft.billTo.name));
+        expect(names).toEqual(['ORIGINAL']);
     });
 
     test('restoring a draft without a preview hides the preview', async ({ page }) => {
@@ -484,6 +494,25 @@ test.describe('Agent-readable page', () => {
     test('schema file is valid JSON on disk', () => {
         const schema = JSON.parse(fs.readFileSync('schema/invoice-input.v1.json', 'utf8'));
         expect(schema.properties.items.type).toBe('array');
+    });
+});
+
+test.describe('Contact links', () => {
+    test('an email with mailto parameters is shown as text, not a link', async ({ page }) => {
+        await freshPage(page);
+        await page.evaluate((input) => window.rebill.generate({
+            ...input,
+            seller: { ...input.seller, email: 'me@biz.com?cc=evil@x.com&body=hi' }
+        }), invoiceInput);
+        await expect(page.locator('#displaySellerEmail')).toHaveText('me@biz.com?cc=evil@x.com&body=hi');
+        await expect(page.locator('#displaySellerEmail a')).toHaveCount(0);
+        await expect(page.locator('#displayBillToEmail a')).toHaveCount(0);
+    });
+
+    test('a plain email is still a mailto link', async ({ page }) => {
+        await freshPage(page);
+        await page.evaluate((input) => window.rebill.generate(input), invoiceInput);
+        await expect(page.locator('#displaySellerEmail a')).toHaveAttribute('href', 'mailto:billing@seller.example');
     });
 });
 

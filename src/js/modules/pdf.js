@@ -259,7 +259,7 @@ export function getPdfFilename(data) {
  * @returns {Promise<string>} Base64 PDF bytes
  */
 export function getPdfBase64(data) {
-    return new Promise((resolve, reject) => {
+    return withTimeout(new Promise((resolve, reject) => {
         try {
             if (typeof pdfMake === 'undefined') {
                 throw new Error('The PDF library has not loaded yet.');
@@ -268,7 +268,7 @@ export function getPdfBase64(data) {
         } catch (error) {
             reject(error);
         }
-    });
+    }));
 }
 
 /**
@@ -276,8 +276,21 @@ export function getPdfBase64(data) {
  * @param {Object} data - Invoice data
  * @returns {Promise<Blob>}
  */
+const PDF_TIMEOUT_MS = 30000;
+
+/**
+ * Reject if pdfmake never calls back (it can fail inside its own async work)
+ */
+function withTimeout(promise) {
+    let timer;
+    const timeout = new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('Creating the PDF took too long.')), PDF_TIMEOUT_MS);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 function getPdfBlob(data) {
-    return new Promise((resolve, reject) => {
+    return withTimeout(new Promise((resolve, reject) => {
         try {
             if (typeof pdfMake === 'undefined') {
                 throw new Error('The PDF library has not loaded yet.');
@@ -286,7 +299,7 @@ function getPdfBlob(data) {
         } catch (error) {
             reject(error);
         }
-    });
+    }));
 }
 
 /**
