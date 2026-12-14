@@ -1,0 +1,93 @@
+# Rebill
+
+> Rebill is a free invoice generator that runs entirely in the browser at https://rebill.mrjl.dev/. There is no server, account or API key: invoice data and PDFs are made in the user's browser and stored in its localStorage. AI agents can fill in, generate and download invoices in four ways, listed below from most to least capable.
+
+Totals are always calculated by Rebill. Send line items, a tax rate and a discount, never totals. The input format is the same everywhere and is described by the JSON Schema linked below.
+
+## Invoice input (JSON)
+
+```json
+{
+  "seller":  { "name": "Acme Studio", "address": "1 Main St\nPune 411001", "email": "billing@acme.example", "phone": "+91 98765 43210" },
+  "billTo":  { "name": "Globex Ltd", "address": "22 Market Rd\nMumbai 400001", "email": "ap@globex.example" },
+  "invoice": { "number": "INV-042", "date": "2026-12-14", "dueDate": "2026-12-28", "notes": "Thank you for your business", "instructions": "Bank transfer to A/c 0001, IFSC ABCD0000001" },
+  "currency": "INR",
+  "items": [
+    { "description": "Website design", "quantity": 1, "unitPrice": 45000 },
+    { "description": "Hosting (months)", "quantity": 12, "unitPrice": 500 }
+  ],
+  "taxRate": 18,
+  "discount": 1000
+}
+```
+
+- Required to generate: `seller.name`, `seller.address`, `billTo.name`, `billTo.address`, an invoice number and date, and at least one item with a description and a quantity above 0.
+- `invoice.number` defaults to the number after the last generated invoice, and `invoice.date` defaults to today. Dates are `YYYY-MM-DD`.
+- `currency` is an ISO 4217 code (USD, EUR, GBP, INR, ...). It defaults to INR.
+- `taxRate` is a percentage of the subtotal (18 means 18%). `discount` is a flat amount subtracted after tax.
+- Total = subtotal + subtotal x taxRate / 100 - discount.
+
+## 1. WebMCP tools (browsers with WebMCP)
+
+When the browser offers WebMCP (`document.modelContext` or `navigator.modelContext`), the page registers these tools:
+
+- `get_invoice`: read the current form, including the user's saved seller details, the computed totals and anything still missing. Read-only.
+- `fill_invoice`: fill the form without generating it, so the user can review it. Takes the invoice input, plus `mode`.
+- `generate_invoice`: fill (if fields are given), validate, show the preview and save it to the user's local history. With no fields, generates what is already in the form.
+- `download_invoice_pdf`: save the PDF to the user's downloads. Set `include_base64: true` to also get the PDF bytes back.
+
+`mode` is `replace` (default: start from a blank invoice) or `merge` (keep what is in the form, such as the user's own seller details, and overwrite only the fields sent). To bill a new customer from the user's usual business, call `get_invoice`, then `generate_invoice` with `mode: "merge"` and new `billTo`, `invoice` and `items`.
+
+Every tool returns JSON with `ok`. When `ok` is false, `errors` lists each problem with its `path` (such as `billTo.address`) and a message.
+
+## 2. JavaScript API (agents that can run script in the page)
+
+For Playwright, Puppeteer, browser extensions and similar, `window.rebill` is available once the page has loaded:
+
+```js
+await page.goto('https://rebill.mrjl.dev/');
+await page.waitForFunction(() => window.rebill);
+const result = await page.evaluate((input) => window.rebill.generate(input), invoiceInput);
+// result: { ok, generated, summary: { number, subtotal, taxAmount, discount, total, totalFormatted, pdfFilename, ... }, errors? }
+const pdf = await page.evaluate(() => window.rebill.getPdf());
+// pdf: { ok, filename, mimeType: 'application/pdf', base64 }
+```
+
+- `rebill.getSchema()`: the input JSON Schema.
+- `rebill.getInvoice()`: `{ invoice, summary, missing }` for the current form.
+- `rebill.validate(input?)`: check input as a complete invoice without changing the page; with no argument, checks the current form.
+- `rebill.fill(input, { mode })`: fill the form. Returns `{ ok, summary, missing }`.
+- `rebill.generate(input?, { mode })`: fill, validate, show the preview, save it to history.
+- `rebill.getPdf()`: the PDF as base64, without downloading it (async).
+- `rebill.downloadPdf()`: save the PDF through the browser's download (async).
+- `rebill.reset()`: clear the form and the draft without asking.
+
+## 3. Prefill link (agents that can only produce a link)
+
+An agent with no browser can give the user a link that opens Rebill with the invoice filled in:
+
+```
+https://rebill.mrjl.dev/#invoice=<URL-encoded invoice JSON>
+https://rebill.mrjl.dev/#generate=1&invoice=<URL-encoded invoice JSON>
+```
+
+- Encode the JSON with `encodeURIComponent` (or as base64url). Put `invoice=` last.
+- `generate=1` also generates the invoice and shows the preview. `mode=merge` keeps the user's existing form data.
+- The data is in the URL fragment (after `#`), which browsers never send to the server.
+- If the link replaces a draft the user had, Rebill keeps that draft and offers to restore it.
+- The user still clicks **Download PDF**. A link cannot save a file by itself.
+
+## 4. The form (any browser agent)
+
+Every field has a label and a stable `id` and `name`: `sellerName`, `sellerAddress`, `sellerEmail`, `sellerPhone`, `billToName`, `billToAddress`, `billToEmail`, `billToPhone`, `invoiceTitle`, `invoiceDate`, `invoiceDueDate`, `invoiceNumber`, `currencyCode`, `taxRate`, `discountAmount`, `invoiceNotes`, `invoiceInstructions`. Line items are rows in `#itemsContainer`, with fields named "Item 1 description", "Item 1 quantity" and "Item 1 unit price". Add a row with "+ Add Line Item". Click **Generate Bill**, then **Download PDF**. Problems are shown in the status box above the buttons, not in a dialog. **Reset Draft** and **Clear All** history still ask for confirmation in a browser dialog.
+
+## Limits
+
+- Rebill has no server API. An agent that can only make HTTP requests cannot get a PDF from Rebill; it can only build a prefill link for a person to open.
+- Invoices and history live in one browser's localStorage. Nothing is shared between browsers, devices or agent sessions.
+- Each invoice has one currency, one tax rate and one flat discount. There are no per-item taxes, logos or signatures.
+
+## Reference
+
+- [Invoice input JSON Schema](https://rebill.mrjl.dev/schema/invoice-input.v1.json): the format used by every method above
+- [Source code](https://github.com/maheshrijal/rebill): MIT licensed

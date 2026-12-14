@@ -12,6 +12,7 @@ A free, open-source invoice generator that runs entirely in your browser. No ser
 - ✅ **JSON Import/Export** — Backup and restore invoice data
 - ✅ **Responsive** — Works on desktop and mobile
 - ✅ **Privacy-First** — No data leaves your browser
+- ✅ **Agent-Ready** — WebMCP tools, a JavaScript API and prefill links for AI agents
 
 ## Quick Start
 
@@ -37,6 +38,17 @@ Open http://localhost:3000
 4. Click **Download PDF** to save
 
 Your draft auto-saves as you type. Data persists in `localStorage`.
+
+## For AI Agents
+
+Agents can fill in, generate and download invoices without clicking through the form. Everything still runs in the browser, and there is no server API.
+
+- **WebMCP tools**: in browsers that support [WebMCP](https://github.com/webmachinelearning/webmcp), the page registers `get_invoice`, `fill_invoice`, `generate_invoice` and `download_invoice_pdf`.
+- **JavaScript API**: `window.rebill.generate(input)`, `getPdf()` (base64 PDF), `fill()`, `validate()` and more, for Playwright, Puppeteer and extensions.
+- **Prefill links**: `https://rebill.mrjl.dev/#generate=1&invoice=<URL-encoded JSON>` opens Rebill with the invoice filled in and generated. The data stays in the URL fragment, which is never sent to the server.
+- **The form**: every field has a label and a stable `id`/`name`, and errors are shown on the page instead of in `alert()` dialogs.
+
+The input format is in [`schema/invoice-input.v1.json`](schema/invoice-input.v1.json), and [`llms.txt`](llms.txt) has full instructions with examples.
 
 ## Tech Stack
 

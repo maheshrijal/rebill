@@ -59,3 +59,56 @@
     white-space: nowrap;
     border: 0;
 }
+/* ===== Form status (replaces alert dialogs) ===== */
+.form-status {
+    margin: var(--space-4) 0;
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-light);
+    background: var(--primary-50);
+    color: var(--text-primary);
+    font-size: 0.875rem;
+}
+
+.form-status[hidden] {
+    display: none;
+}
+
+.form-status[data-type="error"] {
+    background: var(--error-50);
+    border-color: var(--error-500);
+}
+
+.form-status[data-type="success"] {
+    background: var(--success-50);
+    border-color: var(--success-500);
+}
+
+.form-status-message {
+    margin: 0;
+    font-weight: 600;
+}
+
+.form-status-details {
+    margin: var(--space-2) 0 0;
+    padding-left: var(--space-5);
+}
+
+.form-status button {
+    margin-top: var(--space-2);
+}
+
+#billForm [aria-invalid="true"] {
+    border-color: var(--error-500);
+}
+
+/* ===== Note for agents and scripts ===== */
+.agent-note {
+    margin-top: var(--space-4);
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+.agent-note a {
+    color: var(--primary-600);
+}

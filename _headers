@@ -1,0 +1,9 @@
+# Cloudflare Pages headers
+# Docs: https://developers.cloudflare.com/pages/configuration/headers/
+# Let agents and tools on other origins read the machine-readable docs.
+
+/llms.txt
+  Access-Control-Allow-Origin: *
+
+/schema/*
+  Access-Control-Allow-Origin: *

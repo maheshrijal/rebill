@@ -11,7 +11,7 @@ import { formatCurrency, formatDate } from './formatters.js';
  * @param {Object} data - Invoice data
  * @returns {Object} pdfmake document definition
  */
-function generateDocumentDefinition(data) {
+export function generateDocumentDefinition(data) {
     const { seller, billTo, invoice, items, totals, settings } = data;
     const currency = settings.currency;
     const locale = settings.locale;
@@ -243,6 +243,34 @@ function generateDocumentDefinition(data) {
 }
 
 /**
+ * Build the PDF file name for an invoice
+ * @param {Object} data - Invoice data
+ * @returns {string} File name such as Invoice-18.pdf
+ */
+export function getPdfFilename(data) {
+    const invoiceNumber = String(data?.invoice?.number || 'draft');
+    return `Invoice-${invoiceNumber.replace(/[^a-zA-Z0-9-_]/g, '-')}.pdf`;
+}
+
+/**
+ * Render the invoice PDF and return it base64-encoded (no download).
+ * @param {Object} data - Invoice data
+ * @returns {Promise<string>} Base64 PDF bytes
+ */
+export function getPdfBase64(data) {
+    return new Promise((resolve, reject) => {
+        try {
+            if (typeof pdfMake === 'undefined') {
+                throw new Error('The PDF library has not loaded yet.');
+            }
+            pdfMake.createPdf(generateDocumentDefinition(data)).getBase64(resolve);
+        } catch (error) {
+            reject(error);
+        }
+    });
+}
+
+/**
  * Generate PDF and download it
  */
 export async function downloadPDF() {
@@ -259,10 +287,7 @@ export async function downloadPDF() {
     try {
         const data = getDataFromForm();
         const docDefinition = generateDocumentDefinition(data);
-        const invoiceNumber = data.invoice.number || 'draft';
-        // Sanitize filename
-        const safeNumber = invoiceNumber.replace(/[^a-zA-Z0-9-_]/g, '-');
-        const filename = `Invoice-${safeNumber}.pdf`;
+        const filename = getPdfFilename(data);
 
         // Create and download
         pdfMake.createPdf(docDefinition).download(filename);
@@ -291,12 +316,8 @@ export async function shareInvoice() {
 
     try {
         const data = getDataFromForm();
-        const invoiceNumber = data.invoice.number || 'draft';
         const docDefinition = generateDocumentDefinition(data);
-
-        // Sanitize filename
-        const safeNumber = invoiceNumber.replace(/[^a-zA-Z0-9-_]/g, '-');
-        const filename = `Invoice-${safeNumber}.pdf`;
+        const filename = getPdfFilename(data);
 
         // Generate Blob
         const blob = await new Promise((resolve) => {

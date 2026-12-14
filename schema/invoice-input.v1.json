@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rebill.mrjl.dev/schema/invoice-input.v1.json",
+  "title": "Rebill invoice input",
+  "description": "An invoice to fill in. Totals are always calculated by Rebill: send line items, tax rate and discount, never totals.",
+  "type": "object",
+  "properties": {
+    "seller": {
+      "type": "object",
+      "description": "The seller.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Business name. Required to generate."
+        },
+        "address": {
+          "type": "string",
+          "description": "Postal address. Use \\n for line breaks. Required to generate."
+        },
+        "email": {
+          "type": "string",
+          "description": "Email address (optional)."
+        },
+        "phone": {
+          "type": "string",
+          "description": "Phone number (optional)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "billTo": {
+      "type": "object",
+      "description": "The customer being billed.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Customer or company name. Required to generate."
+        },
+        "address": {
+          "type": "string",
+          "description": "Postal address. Use \\n for line breaks. Required to generate."
+        },
+        "email": {
+          "type": "string",
+          "description": "Email address (optional)."
+        },
+        "phone": {
+          "type": "string",
+          "description": "Phone number (optional)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "invoice": {
+      "type": "object",
+      "description": "Invoice details.",
+      "properties": {
+        "number": {
+          "type": "string",
+          "description": "Invoice number. Defaults to the next number after the last generated invoice."
+        },
+        "date": {
+          "type": "string",
+          "format": "date",
+          "description": "Invoice date as YYYY-MM-DD. Defaults to today."
+        },
+        "dueDate": {
+          "type": "string",
+          "description": "Due date as YYYY-MM-DD, or empty for none."
+        },
+        "title": {
+          "type": "string",
+          "description": "Heading printed on the invoice. Defaults to INVOICE."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Short closing note, e.g. \"Thank you for your business\"."
+        },
+        "instructions": {
+          "type": "string",
+          "description": "Payment instructions, bank details or terms. Use \\n for line breaks."
+        }
+      },
+      "additionalProperties": false
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Za-z]{3}$",
+      "description": "ISO 4217 currency code such as USD, EUR, GBP, INR. Defaults to INR."
+    },
+    "items": {
+      "type": "array",
+      "description": "Line items. At least one needs a description and a quantity above 0.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "number",
+            "minimum": 0
+          },
+          "unitPrice": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Price of one unit, in the invoice currency, before tax."
+          }
+        },
+        "required": [
+          "description",
+          "quantity",
+          "unitPrice"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "taxRate": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Tax as a percentage of the subtotal, e.g. 18 for 18%. Defaults to 0."
+    },
+    "discount": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Flat discount amount subtracted after tax, in the invoice currency. Defaults to 0."
+    }
+  },
+  "additionalProperties": false
+}

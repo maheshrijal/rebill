@@ -16,10 +16,10 @@ import {
     renderHistoryList,
     toggleHistoryPanel
 } from './modules/history.js';
-import { addItemRow, renderItemsForm, ensureAtLeastOneItemRow } from './modules/items.js';
+import { addItemRow, renderItemsForm, ensureAtLeastOneItemRow, relabelItemRows } from './modules/items.js';
 import { renderInvoice, isInvoiceVisible } from './modules/invoice.js';
 import {
-    validateData,
+    getValidationErrors,
     syncFromForm,
     applyDataToForm
 } from './modules/form.js';
@@ -30,28 +30,72 @@ import {
     importJsonData,
     handleFileImport
 } from './modules/json-io.js';
+import { showStatus, clearStatus, markInvalidFields } from './modules/status.js';
+import { createAgentApi, registerWebMcpTools, parsePrefillHash } from './modules/agent.js';
 
 // Constants
 const LAST_NUMBER_KEY = 'invoice.lastNumber';
+const PREVIOUS_DRAFT_KEY = 'invoice.draft.previous';
 
 // State
 let isApplyingData = false;
 
 /**
+ * Suggest the number for a new invoice: the last generated number plus one,
+ * keeping any prefix and zero padding (INV-009 -> INV-010).
+ * @returns {string} Suggested invoice number
+ */
+function nextInvoiceNumber() {
+    const lastNumber = localStorage.getItem(LAST_NUMBER_KEY);
+    if (!lastNumber) return getValue('invoiceNumber') || '1';
+    const match = String(lastNumber).match(/^(.*?)(\d+)(\D*)$/);
+    if (!match) return '1';
+    const [, prefix, digits, suffix] = match;
+    const next = String(parseInt(digits, 10) + 1).padStart(digits.length, '0');
+    return `${prefix}${next}${suffix}`;
+}
+
+/**
  * Generate bill from form data
+ * @returns {{ok: boolean, errors: Array, data: Object}} Result, for the agent API
  */
 function generateBill() {
-    const data = syncFromForm({ showInvoice: true });
-    if (!validateData(data)) {
-        alert('Please fill in all required fields and add at least one line item.');
-        return;
+    const data = syncFromForm({ showInvoice: isInvoiceVisible() });
+    const errors = getValidationErrors(data);
+    markInvalidFields(errors);
+    if (errors.length > 0) {
+        showStatus('Please fill in all required fields and add at least one line item.', {
+            type: 'error',
+            details: errors.map((error) => error.message),
+            scroll: true
+        });
+        return { ok: false, errors, data };
     }
+    clearStatus();
     data.meta.showInvoice = true;
     saveDraft(data);
     renderInvoice(data);
     localStorage.setItem(LAST_NUMBER_KEY, data.invoice.number);
     saveToHistory(data);
     document.getElementById('invoice').scrollIntoView({ behavior: 'smooth' });
+    return { ok: true, errors: [], data };
+}
+
+/**
+ * Put complete invoice data into the form, re-rendering the preview if it is showing
+ * @param {Object} data - Invoice data in Rebill's internal shape
+ */
+function applyData(data) {
+    const showInvoice = isInvoiceVisible();
+    isApplyingData = true;
+    try {
+        applyDataToForm({ ...data, meta: { ...(data.meta || {}), showInvoice } }, (options) => {
+            syncFromForm(options);
+        });
+    } finally {
+        isApplyingData = false;
+    }
+    markInvalidFields([]);
 }
 
 /**
@@ -75,8 +119,16 @@ function loadFromHistory(id) {
 function resetDraft() {
     const shouldReset = confirm('Reset the current draft? Your stored draft will be cleared.');
     if (!shouldReset) return;
+    resetForm();
+}
 
+/**
+ * Clear the form and the stored draft, without asking
+ */
+function resetForm() {
     clearDraft();
+    clearStatus();
+    markInvalidFields([]);
     document.getElementById('invoice').style.display = 'none';
     document.getElementById('invoicePlaceholder').style.display = 'flex';
     document.getElementById('downloadBtn').style.display = 'none';
@@ -103,12 +155,7 @@ function resetDraft() {
     const today = new Date().toISOString().split('T')[0];
     setValue('invoiceDate', today);
 
-    const lastNumber = localStorage.getItem(LAST_NUMBER_KEY);
-    if (lastNumber) {
-        setValue('invoiceNumber', String(parseNumber(lastNumber, 0) + 1));
-    } else {
-        setValue('invoiceNumber', '1');
-    }
+    setValue('invoiceNumber', localStorage.getItem(LAST_NUMBER_KEY) ? nextInvoiceNumber() : '1');
 
     renderItemsForm([]);
     ensureAtLeastOneItemRow(addItemRow);
@@ -137,6 +184,7 @@ function attachEventHandlers() {
         const row = event.target.closest('.item-row');
         if (row) row.remove();
         ensureAtLeastOneItemRow(addItemRow);
+        relabelItemRows();
         syncFromForm({ render: isInvoiceVisible() });
     });
 
@@ -145,7 +193,7 @@ function attachEventHandlers() {
     document.getElementById('importJsonBtn').addEventListener('click', () => {
         const raw = getValue('jsonData');
         if (!raw.trim()) {
-            alert('Paste invoice JSON first.');
+            showStatus('Paste invoice JSON first.', { type: 'error', scroll: true });
             return;
         }
         isApplyingData = true;
@@ -202,7 +250,7 @@ function attachEventHandlers() {
         if (!file) return;
 
         if (!file.name.endsWith('.json') && file.type !== 'application/json') {
-            alert('Please drop a .json file.');
+            showStatus('Please drop a .json file.', { type: 'error', scroll: true });
             return;
         }
 
@@ -257,6 +305,89 @@ function attachEventHandlers() {
 }
 
 /**
+ * True if a draft holds anything worth keeping
+ * @param {Object|null} draft
+ */
+function draftHasContent(draft) {
+    if (!draft) return false;
+    const text = [
+        draft.seller?.name, draft.seller?.address,
+        draft.billTo?.name, draft.billTo?.address,
+        ...(draft.items || []).map((item) => item.description)
+    ];
+    return text.some((value) => String(value ?? '').trim() !== '');
+}
+
+/**
+ * Restore the draft that a prefill link replaced
+ */
+function restorePreviousDraft() {
+    const raw = localStorage.getItem(PREVIOUS_DRAFT_KEY);
+    if (!raw) return;
+    try {
+        const previous = JSON.parse(raw);
+        const wasShowing = Boolean(previous.meta?.showInvoice);
+        applyData(previous);
+        if (wasShowing) renderInvoice(syncFromForm({ showInvoice: true }));
+        localStorage.removeItem(PREVIOUS_DRAFT_KEY);
+        showStatus('Your previous draft is back.', { type: 'success' });
+    } catch (error) {
+        showStatus('The previous draft could not be restored.', { type: 'error' });
+    }
+}
+
+/**
+ * Apply an invoice passed in the URL fragment (#invoice=...), then remove
+ * it from the address bar so a reload does not apply it again.
+ * @param {Object} api - Agent API
+ */
+function applyPrefillFromHash(api) {
+    const prefill = parsePrefillHash(window.location.hash);
+    if (!prefill) return;
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+
+    if (prefill.error) {
+        showStatus(prefill.error, { type: 'error' });
+        return;
+    }
+
+    const currentDraft = loadDraft();
+    const replacing = prefill.mode !== 'merge' && draftHasContent(currentDraft);
+
+    const filled = api.fill(prefill.input, { mode: prefill.mode });
+    if (!filled.ok) {
+        showStatus('The invoice in this link has problems and was not loaded.', {
+            type: 'error',
+            details: filled.errors.map((error) => error.message)
+        });
+        return;
+    }
+    if (replacing) {
+        localStorage.setItem(PREVIOUS_DRAFT_KEY, JSON.stringify(currentDraft));
+    }
+
+    const restoreAction = replacing
+        ? { label: 'Restore previous draft', onClick: restorePreviousDraft }
+        : undefined;
+
+    if (prefill.generate) {
+        const result = api.generate();
+        if (!result.ok) {
+            showStatus('Invoice loaded from link, but it cannot be generated yet.', {
+                type: 'error',
+                details: result.errors.map((error) => error.message),
+                action: restoreAction
+            });
+            return;
+        }
+    }
+    showStatus(
+        prefill.generate ? 'Invoice loaded from link and generated.' : 'Invoice loaded from link. Review it, then click Generate Bill.',
+        { type: 'success', action: restoreAction }
+    );
+}
+
+/**
  * Initialize the application
  */
 function init() {
@@ -277,22 +408,33 @@ function init() {
         if (storedDraft.meta?.showInvoice) {
             renderInvoice(storedDraft);
         }
-        return;
+    } else {
+        const lastNumber = localStorage.getItem(LAST_NUMBER_KEY);
+        if (lastNumber && !getValue('invoiceNumber')) {
+            setValue('invoiceNumber', nextInvoiceNumber());
+        }
+
+        ensureAtLeastOneItemRow(addItemRow);
+        syncFromForm({ render: false, showInvoice: false });
     }
 
-    const lastNumber = localStorage.getItem(LAST_NUMBER_KEY);
-    if (lastNumber && !getValue('invoiceNumber')) {
-        setValue('invoiceNumber', String(parseNumber(lastNumber, 0) + 1));
-    }
-
-    ensureAtLeastOneItemRow(addItemRow);
-    syncFromForm({ render: false, showInvoice: false });
+    // Agent interface: window.rebill, WebMCP tools and #invoice= prefill links
+    const api = createAgentApi({
+        applyData,
+        generate: generateBill,
+        reset: resetForm,
+        nextInvoiceNumber
+    });
+    window.rebill = Object.freeze(api);
+    registerWebMcpTools(api);
+    applyPrefillFromHash(api);
+    window.addEventListener('hashchange', () => applyPrefillFromHash(api));
 }
 
 // Initialize on DOM ready
 document.addEventListener('DOMContentLoaded', () => {
     init();
-    
+
     // Attach button handlers (moved from inline onclick)
     document.getElementById('generateBillBtn').addEventListener('click', generateBill);
     document.getElementById('downloadBtn').addEventListener('click', downloadPDF);
