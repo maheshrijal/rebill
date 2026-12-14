@@ -1,0 +1,16 @@
+# Cloudflare Pages headers
+# Docs: https://developers.cloudflare.com/pages/configuration/headers/
+
+# Other sites may not frame Rebill or keep a handle on a Rebill window
+# they opened, so they cannot drive the page or click through it.
+/*
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Frame-Options: DENY
+  Cross-Origin-Opener-Policy: same-origin
+
+# Let agents and tools on other origins read the machine-readable docs.
+/llms.txt
+  Access-Control-Allow-Origin: *
+
+/schema/*
+  Access-Control-Allow-Origin: *

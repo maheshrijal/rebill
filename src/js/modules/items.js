@@ -60,7 +60,6 @@ export function addItemRow(item = {}) {
     const removeBtn = document.createElement('button');
     removeBtn.type = 'button';
     removeBtn.className = 'remove-item';
-    removeBtn.setAttribute('aria-label', 'Remove line item');
     removeBtn.textContent = '×';
 
     row.appendChild(descInput);
@@ -70,6 +69,31 @@ export function addItemRow(item = {}) {
     row.appendChild(removeBtn);
 
     container.appendChild(row);
+    labelItemRow(row, container.querySelectorAll('.item-row').length);
+}
+
+/**
+ * Give one line item's fields numbered accessible names ("Item 2 quantity")
+ * @param {HTMLElement} row - The .item-row
+ * @param {number} n - Its 1-based position
+ */
+function labelItemRow(row, n) {
+    const label = (selector, text) => {
+        const el = row.querySelector(selector);
+        if (el) el.setAttribute('aria-label', text);
+    };
+    label('.item-description', `Item ${n} description`);
+    label('.item-quantity', `Item ${n} quantity`);
+    label('.item-unit-price', `Item ${n} unit price`);
+    label('.remove-item', `Remove item ${n}`);
+}
+
+/**
+ * Give each line item's fields a numbered accessible name
+ * ("Item 2 quantity"), so screen readers and agents can tell rows apart.
+ */
+export function relabelItemRows() {
+    document.querySelectorAll('#itemsContainer .item-row').forEach((row, index) => labelItemRow(row, index + 1));
 }
 
 /**

@@ -145,15 +145,14 @@ test.describe('Invoice Generation', () => {
         await expect(page.locator('#downloadBtn')).toBeVisible();
     });
 
-    test('should show validation alert for incomplete form', async ({ page }) => {
+    test('should show validation message for incomplete form', async ({ page }) => {
         // Try to generate without filling required fields
-        await Promise.all([
-            page.waitForEvent('dialog').then(async dialog => {
-                expect(dialog.message()).toContain('required fields');
-                await dialog.accept();
-            }),
-            page.click('button:has-text("Generate Bill")')
-        ]);
+        await page.click('button:has-text("Generate Bill")');
+        const status = page.locator('#formStatus');
+        await expect(status).toBeVisible();
+        await expect(status).toContainText('required fields');
+        await expect(status).toContainText('Seller name is required.');
+        await expect(page.locator('#invoice')).toBeHidden();
     });
 });
 

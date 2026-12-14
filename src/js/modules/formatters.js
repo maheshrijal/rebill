@@ -43,6 +43,10 @@ export function formatCurrency(amount, currency, locale) {
  */
 export function formatDate(dateValue) {
     if (!dateValue) return '';
+    // A bare YYYY-MM-DD is a calendar date: read it as such, not as UTC
+    // midnight, which shows the previous day in time zones west of UTC
+    const isoMatch = typeof dateValue === 'string' && dateValue.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (isoMatch) return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
     const date = new Date(dateValue);
     if (Number.isNaN(date.getTime())) return dateValue;
     const day = String(date.getDate()).padStart(2, '0');

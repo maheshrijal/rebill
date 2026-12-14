@@ -74,12 +74,40 @@ export function updateFormTotalsDisplay(data) {
  * @returns {boolean} True if valid
  */
 export function validateData(data) {
-    if (!data.seller.name || !data.seller.address) return false;
-    if (!data.billTo.name || !data.billTo.address) return false;
-    if (!data.invoice.date || !data.invoice.number) return false;
-    if (!Array.isArray(data.items) || data.items.length === 0) return false;
-    const validItems = data.items.some((item) => item.description && item.quantity > 0 && item.unitPrice >= 0);
-    return validItems;
+    return getValidationErrors(data).length === 0;
+}
+
+/**
+ * List what is missing or invalid in invoice data.
+ * Each error names the JSON path and the form field so that people and
+ * agents can both act on it.
+ * @param {Object} data - Invoice data to validate
+ * @returns {Array<{path: string, field: string|null, message: string}>} Errors (empty when valid)
+ */
+export function getValidationErrors(data) {
+    const errors = [];
+    const require = (value, path, field, label) => {
+        if (!String(value ?? '').trim()) {
+            errors.push({ path, field, message: `${label} is required.` });
+        }
+    };
+    require(data?.seller?.name, 'seller.name', 'sellerName', 'Seller name');
+    require(data?.seller?.address, 'seller.address', 'sellerAddress', 'Seller address');
+    require(data?.billTo?.name, 'billTo.name', 'billToName', 'Customer name');
+    require(data?.billTo?.address, 'billTo.address', 'billToAddress', 'Customer address');
+    require(data?.invoice?.date, 'invoice.date', 'invoiceDate', 'Invoice date');
+    require(data?.invoice?.number, 'invoice.number', 'invoiceNumber', 'Invoice number');
+
+    const items = Array.isArray(data?.items) ? data.items : [];
+    const hasValidItem = items.some((item) => item.description && item.quantity > 0 && item.unitPrice >= 0);
+    if (!hasValidItem) {
+        errors.push({
+            path: 'items',
+            field: null,
+            message: 'At least one line item needs a description, a quantity above 0 and a unit price of 0 or more.'
+        });
+    }
+    return errors;
 }
 
 /**

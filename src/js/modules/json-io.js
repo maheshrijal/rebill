@@ -6,6 +6,7 @@
 import { setValue } from './dom.js';
 import { getDataFromForm, applyDataToForm, syncFromForm } from './form.js';
 import { deepMerge } from './storage.js';
+import { showStatus } from './status.js';
 
 /**
  * Export current form data to JSON textarea
@@ -44,7 +45,7 @@ export function importJsonData(rawJson, syncCallback) {
     try {
         parsed = JSON.parse(rawJson);
     } catch (error) {
-        alert('Invalid JSON. Please check the format and try again.');
+        showStatus('Invalid JSON. Please check the format and try again.', { type: 'error', scroll: true });
         return;
     }
 
