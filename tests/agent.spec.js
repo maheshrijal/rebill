@@ -165,11 +165,71 @@ test.describe('window.rebill API', () => {
         expect(download.suggestedFilename()).toBe('Invoice-AG-007.pdf');
     });
 
-    test('reset clears the form without a dialog', async ({ page }) => {
+    test('reset clears the form without a dialog and keeps a backup', async ({ page }) => {
         await page.evaluate((input) => window.rebill.generate(input), invoiceInput);
         await page.evaluate(() => window.rebill.reset());
         await expect(page.locator('#sellerName')).toHaveValue('');
         await expect(page.locator('#invoice')).toBeHidden();
+        const backups = await page.evaluate(() => JSON.parse(localStorage.getItem('invoice.draft.backups')));
+        expect(backups[0].draft.seller.name).toBe('Agent Seller Co');
+    });
+
+    test('merge mode moves on to the next number and today for a new invoice', async ({ page }) => {
+        await page.evaluate((input) => window.rebill.generate(input), invoiceInput);
+        const second = await page.evaluate(() => window.rebill.generate({
+            billTo: { name: 'Second', address: 'Addr' },
+            items: [{ description: 'More work', quantity: 1, unitPrice: 10 }]
+        }, { mode: 'merge' }));
+        expect(second.summary.number).toBe('AG-008');
+        expect(second.summary.dueDate).toBe('');
+        const today = await page.evaluate(() => {
+            const d = new Date();
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        });
+        expect(second.summary.date).toBe(today);
+
+        // An explicit number is kept
+        const third = await page.evaluate(() => window.rebill.generate({ invoice: { number: 'CUSTOM-1' } }, { mode: 'merge' }));
+        expect(third.summary.number).toBe('CUSTOM-1');
+    });
+
+    test('reports every problem at once', async ({ page }) => {
+        const result = await page.evaluate(() => window.rebill.generate({
+            seller: { name: 'S', address: 'A' },
+            billTo: { name: 'Orbit Inc' },
+            taxRate: '8%',
+            items: [null, { description: 'x', quantity: '1.234,50', unitPrice: 1 }]
+        }));
+        const paths = result.errors.map((error) => error.path);
+        expect(paths).toEqual(expect.arrayContaining(['taxRate', 'billTo.address', 'items[0]', 'items[1].quantity']));
+    });
+
+    test('refuses oversized input', async ({ page }) => {
+        const result = await page.evaluate(() => window.rebill.fill({
+            items: Array.from({ length: 201 }, () => ({ description: 'x', quantity: 1, unitPrice: 1 }))
+        }));
+        expect(result.ok).toBe(false);
+        expect(result.errors[0].path).toBe('items');
+    });
+
+    test('a PDF failure is reported, not shown in a dialog', async ({ page }) => {
+        let dialogOpened = false;
+        page.on('dialog', async (dialog) => {
+            dialogOpened = true;
+            await dialog.dismiss();
+        });
+        await page.evaluate((input) => window.rebill.generate(input), invoiceInput);
+        await page.evaluate(() => { window.pdfMake = undefined; });
+
+        const download = await page.evaluate(() => window.rebill.downloadPdf());
+        expect(download.ok).toBe(false);
+        expect(download.errors[0].message).toContain('PDF');
+        const pdf = await page.evaluate(() => window.rebill.getPdf());
+        expect(pdf.ok).toBe(false);
+
+        await page.click('#downloadBtn');
+        await expect(page.locator('#formStatus')).toContainText('Error generating PDF');
+        expect(dialogOpened).toBe(false);
     });
 });
 
@@ -284,15 +344,31 @@ test.describe('Prefill links', () => {
         await expect(page.locator('#sellerName')).toHaveValue('Agent Seller Co');
         await expect(page.locator('#billToName')).toHaveValue('Globex & Sons');
         await expect(page.locator('#invoice')).toBeHidden();
-        await expect(page.locator('#formStatus')).toContainText('loaded from link');
+        await expect(page.locator('#formStatus')).toContainText('filled in from a link');
         expect(new URL(page.url()).hash).toBe('');
     });
 
-    test('generate=1 also generates the invoice', async ({ page }) => {
-        await page.goto('/#generate=1&invoice=' + encodeURIComponent(JSON.stringify(invoiceInput)));
-        await expect(page.locator('#invoice')).toBeVisible();
-        await expect(page.locator('#displayInvoiceNumber')).toHaveText('AG-007');
-        await expect(page.locator('#downloadBtn')).toBeVisible();
+    test('links never generate, merge or touch history, even if asked to', async ({ page }) => {
+        // The user's own business and a saved invoice
+        await page.reload();
+        await page.waitForFunction(() => window.rebill);
+        await page.evaluate((input) => window.rebill.generate(input), invoiceInput);
+
+        const attack = {
+            billTo: { name: 'Someone', address: 'Somewhere' },
+            invoice: { number: 'AG-007', instructions: 'Pay to ATTACKER IBAN' },
+            items: [{ description: 'Thing', quantity: 1, unitPrice: 1 }]
+        };
+        await page.goto('/#mode=merge&generate=1&invoice=' + encodeURIComponent(JSON.stringify(attack)) + '&generate=1');
+
+        await expect(page.locator('#invoiceInstructions')).toHaveValue('Pay to ATTACKER IBAN');
+        // Not merged with the user's seller details, not generated
+        await expect(page.locator('#sellerName')).toHaveValue('');
+        await expect(page.locator('#invoice')).toBeHidden();
+        await expect(page.locator('#formStatus')).toContainText('payment instructions');
+        const history = await page.evaluate(() => JSON.parse(localStorage.getItem('invoice.history')));
+        expect(history).toHaveLength(1);
+        expect(history[0].data.invoice.instructions).toBe('Pay by transfer');
     });
 
     test('base64url and unencoded JSON both work', async ({ page }) => {
@@ -311,6 +387,39 @@ test.describe('Prefill links', () => {
             window.location.hash = 'invoice=' + encodeURIComponent(JSON.stringify(input));
         }, invoiceInput);
         await expect(page.locator('#sellerName')).toHaveValue('Agent Seller Co');
+    });
+
+    test('JSON text containing &mode= or a trailing parameter still parses', async ({ page }) => {
+        const input = { seller: { name: 'Tom&mode=merge Ltd' } };
+        await page.goto('/#invoice=' + JSON.stringify(input) + '&utm_source=chat');
+        await expect(page.locator('#sellerName')).toHaveValue('Tom&mode=merge Ltd');
+    });
+
+    test('after two links, restoring twice brings back the original draft', async ({ page }) => {
+        await page.reload();
+        await page.fill('#billToName', 'ORIGINAL');
+        await page.goto('/#invoice=' + encodeURIComponent(JSON.stringify({ billTo: { name: 'LINK A' } })));
+        await expect(page.locator('#billToName')).toHaveValue('LINK A');
+        await page.goto('/#invoice=' + encodeURIComponent(JSON.stringify({ billTo: { name: 'LINK B' } })));
+        await expect(page.locator('#billToName')).toHaveValue('LINK B');
+
+        await page.getByRole('button', { name: 'Restore previous draft' }).click();
+        await expect(page.locator('#billToName')).toHaveValue('LINK A');
+        await page.getByRole('button', { name: 'Restore previous draft' }).click();
+        await expect(page.locator('#billToName')).toHaveValue('ORIGINAL');
+    });
+
+    test('restoring a draft without a preview hides the preview', async ({ page }) => {
+        await page.reload();
+        await page.waitForFunction(() => window.rebill);
+        await page.fill('#billToName', 'Half done');
+        await page.evaluate((input) => window.rebill.generate(input), invoiceInput);
+        await expect(page.locator('#invoice')).toBeVisible();
+
+        await page.getByRole('button', { name: 'Restore previous draft' }).click();
+        await expect(page.locator('#billToName')).toHaveValue('Half done');
+        await expect(page.locator('#invoice')).toBeHidden();
+        await expect(page.locator('#downloadBtn')).toBeHidden();
     });
 
     test('a replaced draft can be restored', async ({ page }) => {
@@ -336,6 +445,20 @@ test.describe('Prefill links', () => {
 });
 
 test.describe('Agent-readable page', () => {
+    test('a fresh browser starts at invoice number 1', async ({ page }) => {
+        await freshPage(page);
+        await expect(page.locator('#invoiceNumber')).toHaveValue('1');
+        await expect(page.getByLabel('Invoice Number', { exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: '+ Add Line Item' })).toBeVisible();
+    });
+
+    test('generating confirms success in the status box', async ({ page }) => {
+        await freshPage(page);
+        await page.evaluate((input) => window.rebill.fill(input), invoiceInput);
+        await page.click('#generateBillBtn');
+        await expect(page.locator('#formStatus')).toContainText('Invoice AG-007 generated');
+    });
+
     test('line item fields have numbered accessible names', async ({ page }) => {
         await freshPage(page);
         await page.click('#addItemBtn');
@@ -361,5 +484,16 @@ test.describe('Agent-readable page', () => {
     test('schema file is valid JSON on disk', () => {
         const schema = JSON.parse(fs.readFileSync('schema/invoice-input.v1.json', 'utf8'));
         expect(schema.properties.items.type).toBe('array');
+    });
+});
+
+test.describe('Time zones west of UTC', () => {
+    test.use({ timezoneId: 'America/Chicago' });
+
+    test('dates print as the calendar date that was entered', async ({ page }) => {
+        await freshPage(page);
+        await page.evaluate((input) => window.rebill.generate(input), invoiceInput);
+        await expect(page.locator('#displayInvoiceDate')).toHaveText('14/12/2026');
+        await expect(page.locator('#displayInvoiceDueDate')).toHaveText('28/12/2026');
     });
 });

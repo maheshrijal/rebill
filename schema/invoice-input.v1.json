@@ -57,7 +57,7 @@
       "properties": {
         "number": {
           "type": "string",
-          "description": "Invoice number. Defaults to the next number after the last generated invoice."
+          "description": "Invoice number. If omitted, the number after the last generated invoice is used (INV-009 becomes INV-010)."
         },
         "date": {
           "type": "string",
@@ -91,6 +91,7 @@
     "items": {
       "type": "array",
       "description": "Line items. At least one needs a description and a quantity above 0.",
+      "maxItems": 200,
       "items": {
         "type": "object",
         "properties": {

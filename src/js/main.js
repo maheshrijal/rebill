@@ -35,10 +35,21 @@ import { createAgentApi, registerWebMcpTools, parsePrefillHash } from './modules
 
 // Constants
 const LAST_NUMBER_KEY = 'invoice.lastNumber';
-const PREVIOUS_DRAFT_KEY = 'invoice.draft.previous';
+const DRAFT_BACKUPS_KEY = 'invoice.draft.backups';
+const MAX_DRAFT_BACKUPS = 5;
+const DRAFT_BACKUP_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 // State
 let isApplyingData = false;
+
+/**
+ * Today's date in the user's time zone, as YYYY-MM-DD
+ */
+function todayIso() {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
 
 /**
  * Suggest the number for a new invoice: the last generated number plus one,
@@ -71,7 +82,11 @@ function generateBill() {
         });
         return { ok: false, errors, data };
     }
-    clearStatus();
+    const backups = getDraftBackups();
+    showStatus(`Invoice ${data.invoice.number} generated. Use Download PDF to save it.`, {
+        type: 'success',
+        action: backupMadeThisVisit && backups.length > 0 ? restoreAction() : undefined
+    });
     data.meta.showInvoice = true;
     saveDraft(data);
     renderInvoice(data);
@@ -85,7 +100,7 @@ function generateBill() {
  * Put complete invoice data into the form, re-rendering the preview if it is showing
  * @param {Object} data - Invoice data in Rebill's internal shape
  */
-function applyData(data) {
+function applyData(data, context = {}) {
     const showInvoice = isInvoiceVisible();
     isApplyingData = true;
     try {
@@ -96,6 +111,22 @@ function applyData(data) {
         isApplyingData = false;
     }
     markInvalidFields([]);
+    if (context.source === 'agent') {
+        showStatus('The form was filled in by an agent. Check it before you send the invoice.', {
+            type: 'info',
+            action: context.backedUp ? restoreAction() : undefined
+        });
+    }
+}
+
+/**
+ * Hide the invoice preview and its buttons
+ */
+function hidePreview() {
+    document.getElementById('invoice').style.display = 'none';
+    document.getElementById('invoicePlaceholder').style.display = 'flex';
+    document.getElementById('downloadBtn').style.display = 'none';
+    document.getElementById('shareBtn').style.display = 'none';
 }
 
 /**
@@ -129,10 +160,7 @@ function resetForm() {
     clearDraft();
     clearStatus();
     markInvalidFields([]);
-    document.getElementById('invoice').style.display = 'none';
-    document.getElementById('invoicePlaceholder').style.display = 'flex';
-    document.getElementById('downloadBtn').style.display = 'none';
-    document.getElementById('shareBtn').style.display = 'none';
+    hidePreview();
     setValue('jsonData', '');
 
     // Reset all form fields
@@ -152,8 +180,7 @@ function resetForm() {
     setValue('invoiceNotes', '');
     setValue('invoiceInstructions', '');
 
-    const today = new Date().toISOString().split('T')[0];
-    setValue('invoiceDate', today);
+    setValue('invoiceDate', todayIso());
 
     setValue('invoiceNumber', localStorage.getItem(LAST_NUMBER_KEY) ? nextInvoiceNumber() : '1');
 
@@ -318,27 +345,97 @@ function draftHasContent(draft) {
     return text.some((value) => String(value ?? '').trim() !== '');
 }
 
+// Set once a backup is made, so later messages can offer to restore it
+let backupMadeThisVisit = false;
+
 /**
- * Restore the draft that a prefill link replaced
+ * Drafts saved before a link or an agent replaced the form, newest first.
+ * Old backups are dropped.
+ * @returns {Array<{savedAt: number, draft: Object}>}
  */
-function restorePreviousDraft() {
-    const raw = localStorage.getItem(PREVIOUS_DRAFT_KEY);
-    if (!raw) return;
+function getDraftBackups() {
     try {
-        const previous = JSON.parse(raw);
-        const wasShowing = Boolean(previous.meta?.showInvoice);
-        applyData(previous);
-        if (wasShowing) renderInvoice(syncFromForm({ showInvoice: true }));
-        localStorage.removeItem(PREVIOUS_DRAFT_KEY);
-        showStatus('Your previous draft is back.', { type: 'success' });
+        const backups = JSON.parse(localStorage.getItem(DRAFT_BACKUPS_KEY) || '[]');
+        if (!Array.isArray(backups)) return [];
+        const cutoff = Date.now() - DRAFT_BACKUP_MAX_AGE_MS;
+        return backups.filter((backup) => backup && backup.draft && backup.savedAt > cutoff);
     } catch (error) {
-        showStatus('The previous draft could not be restored.', { type: 'error' });
+        return [];
+    }
+}
+
+function setDraftBackups(backups) {
+    try {
+        if (backups.length === 0) {
+            localStorage.removeItem(DRAFT_BACKUPS_KEY);
+        } else {
+            localStorage.setItem(DRAFT_BACKUPS_KEY, JSON.stringify(backups.slice(0, MAX_DRAFT_BACKUPS)));
+        }
+    } catch (error) {
+        console.warn('Failed to save draft backup:', error);
     }
 }
 
 /**
- * Apply an invoice passed in the URL fragment (#invoice=...), then remove
- * it from the address bar so a reload does not apply it again.
+ * Keep a copy of the current draft before it is replaced, unless it is
+ * empty or the same as the newest copy already kept.
+ * @returns {boolean} True if the form had a draft worth keeping, now kept
+ */
+function backupDraft() {
+    const draft = getDataFromFormSafe();
+    if (!draftHasContent(draft)) return false;
+    const backups = getDraftBackups();
+    const comparable = (value) => JSON.stringify({ ...value, meta: undefined, totals: undefined });
+    if (backups[0] && comparable(backups[0].draft) === comparable(draft)) {
+        backupMadeThisVisit = true;
+        return true;
+    }
+    setDraftBackups([{ savedAt: Date.now(), draft }, ...backups]);
+    backupMadeThisVisit = true;
+    return true;
+}
+
+function getDataFromFormSafe() {
+    return syncFromForm({ render: false, showInvoice: isInvoiceVisible() });
+}
+
+function restoreAction() {
+    return { label: 'Restore previous draft', onClick: restorePreviousDraft };
+}
+
+/**
+ * Bring back the newest kept draft
+ */
+function restorePreviousDraft() {
+    const [latest, ...rest] = getDraftBackups();
+    if (!latest) {
+        showStatus('There is no earlier draft to restore.', { type: 'info' });
+        return;
+    }
+    const previous = latest.draft;
+    const wasShowing = Boolean(previous.meta?.showInvoice);
+    applyData(previous);
+    if (wasShowing) {
+        renderInvoice(syncFromForm({ showInvoice: true }));
+    } else {
+        hidePreview();
+        syncFromForm({ render: false, showInvoice: false });
+    }
+    setDraftBackups(rest);
+    showStatus('Your previous draft is back.', {
+        type: 'success',
+        action: rest.length > 0 ? restoreAction() : undefined
+    });
+}
+
+/**
+ * Fill the form from an invoice passed in the URL fragment (#invoice=...),
+ * then remove it from the address bar so a reload does not apply it again.
+ *
+ * A link only fills the form. It always replaces the whole invoice and
+ * never merges with the user's saved details, never generates the invoice
+ * and never touches history, so a link cannot quietly put someone else's
+ * payment details on an invoice under the user's own business name.
  * @param {Object} api - Agent API
  */
 function applyPrefillFromHash(api) {
@@ -351,10 +448,7 @@ function applyPrefillFromHash(api) {
         return;
     }
 
-    const currentDraft = loadDraft();
-    const replacing = prefill.mode !== 'merge' && draftHasContent(currentDraft);
-
-    const filled = api.fill(prefill.input, { mode: prefill.mode });
+    const filled = api.fill(prefill.input, { mode: 'replace' });
     if (!filled.ok) {
         showStatus('The invoice in this link has problems and was not loaded.', {
             type: 'error',
@@ -362,38 +456,21 @@ function applyPrefillFromHash(api) {
         });
         return;
     }
-    if (replacing) {
-        localStorage.setItem(PREVIOUS_DRAFT_KEY, JSON.stringify(currentDraft));
-    }
+    hidePreview();
+    syncFromForm({ render: false, showInvoice: false });
 
-    const restoreAction = replacing
-        ? { label: 'Restore previous draft', onClick: restorePreviousDraft }
-        : undefined;
-
-    if (prefill.generate) {
-        const result = api.generate();
-        if (!result.ok) {
-            showStatus('Invoice loaded from link, but it cannot be generated yet.', {
-                type: 'error',
-                details: result.errors.map((error) => error.message),
-                action: restoreAction
-            });
-            return;
-        }
-    }
-    showStatus(
-        prefill.generate ? 'Invoice loaded from link and generated.' : 'Invoice loaded from link. Review it, then click Generate Bill.',
-        { type: 'success', action: restoreAction }
-    );
+    showStatus('This invoice was filled in from a link. Check every detail, especially the seller and the payment instructions, then click Generate Bill.', {
+        type: 'info',
+        action: filled.previousDraftSaved ? restoreAction() : undefined
+    });
 }
 
 /**
  * Initialize the application
  */
 function init() {
-    const today = new Date().toISOString().split('T')[0];
     if (!getValue('invoiceDate')) {
-        setValue('invoiceDate', today);
+        setValue('invoiceDate', todayIso());
     }
 
     attachEventHandlers();
@@ -409,9 +486,8 @@ function init() {
             renderInvoice(storedDraft);
         }
     } else {
-        const lastNumber = localStorage.getItem(LAST_NUMBER_KEY);
-        if (lastNumber && !getValue('invoiceNumber')) {
-            setValue('invoiceNumber', nextInvoiceNumber());
+        if (!getValue('invoiceNumber')) {
+            setValue('invoiceNumber', localStorage.getItem(LAST_NUMBER_KEY) ? nextInvoiceNumber() : '1');
         }
 
         ensureAtLeastOneItemRow(addItemRow);
@@ -422,11 +498,19 @@ function init() {
     const api = createAgentApi({
         applyData,
         generate: generateBill,
-        reset: resetForm,
-        nextInvoiceNumber
+        reset: () => {
+            backupDraft();
+            resetForm();
+        },
+        nextInvoiceNumber,
+        lastInvoiceNumber: () => localStorage.getItem(LAST_NUMBER_KEY) || '',
+        backupDraft
     });
     window.rebill = Object.freeze(api);
     registerWebMcpTools(api);
+    // Read links on load and when an agent changes the hash of an open tab.
+    // A link only fills the form (with a backup), and the Cross-Origin-Opener-Policy
+    // header stops other sites from steering this tab.
     applyPrefillFromHash(api);
     window.addEventListener('hashchange', () => applyPrefillFromHash(api));
 }

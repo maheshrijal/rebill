@@ -8,7 +8,7 @@
  *     navigator.modelContext) when the browser offers it.
  *  2. A JavaScript API on window.rebill, for agents that can run scripts in
  *     the page (Playwright, Puppeteer, browser extensions).
- *  3. A prefill link: /#invoice=<url-encoded JSON>[&generate=1]. The fragment
+ *  3. A prefill link: /#invoice=<url-encoded JSON>. It only fills the form. The fragment
  *     never reaches the server, so the data still stays in the browser.
  *
  * The input shape is described by INVOICE_INPUT_SCHEMA, which is published
@@ -18,7 +18,7 @@
 import { getDataFromForm, getValidationErrors } from './form.js';
 import { calculateTotals } from './calculations.js';
 import { formatCurrency } from './formatters.js';
-import { getPdfBase64, getPdfFilename, downloadPDF } from './pdf.js';
+import { getPdfBase64, getPdfFilename, savePdf } from './pdf.js';
 
 export const AGENT_API_VERSION = 1;
 export const SCHEMA_URL = '/schema/invoice-input.v1.json';
@@ -52,7 +52,7 @@ export const INVOICE_INPUT_SCHEMA = {
             type: 'object',
             description: 'Invoice details.',
             properties: {
-                number: { type: 'string', description: 'Invoice number. Defaults to the next number after the last generated invoice.' },
+                number: { type: 'string', description: 'Invoice number. If omitted, the number after the last generated invoice is used (INV-009 becomes INV-010).' },
                 date: { type: 'string', format: 'date', description: 'Invoice date as YYYY-MM-DD. Defaults to today.' },
                 dueDate: { type: 'string', description: 'Due date as YYYY-MM-DD, or empty for none.' },
                 title: { type: 'string', description: 'Heading printed on the invoice. Defaults to INVOICE.' },
@@ -69,6 +69,7 @@ export const INVOICE_INPUT_SCHEMA = {
         items: {
             type: 'array',
             description: 'Line items. At least one needs a description and a quantity above 0.',
+            maxItems: 200,
             items: {
                 type: 'object',
                 properties: {
@@ -88,8 +89,15 @@ export const INVOICE_INPUT_SCHEMA = {
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
+// Limits that keep a huge link or tool call from freezing the page
+export const MAX_ITEMS = 200;
+export const MAX_TEXT_LENGTH = 5000;
+
+/** Today's date in the user's time zone, as YYYY-MM-DD */
 function todayIso() {
-    return new Date().toISOString().split('T')[0];
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
 function isValidIsoDate(value) {
@@ -100,7 +108,7 @@ function isValidIsoDate(value) {
 
 function toStringOrUndefined(value) {
     if (value === undefined || value === null) return undefined;
-    return String(value);
+    return String(value).slice(0, MAX_TEXT_LENGTH);
 }
 
 /**
@@ -111,9 +119,11 @@ function readNumber(value) {
     if (value === undefined || value === null || value === '') return undefined;
     if (typeof value === 'number') return Number.isFinite(value) ? value : null;
     if (typeof value === 'string') {
-        const cleaned = value.replace(/[,\s_]/g, '');
-        if (!/^-?\d*\.?\d+$/.test(cleaned)) return null;
-        return Number(cleaned);
+        const compact = value.replace(/[\s_]/g, '');
+        // Plain (1234.5) or comma-grouped (1,234.50). Anything else, such as
+        // the European 1.234,50, is refused rather than misread.
+        if (!/^-?(\d*\.?\d+|\d{1,3}(,\d{3})+(\.\d+)?)$/.test(compact)) return null;
+        return Number(compact.replace(/,/g, ''));
     }
     return null;
 }
@@ -184,8 +194,13 @@ export function normalizeInput(input) {
     if (input.items !== undefined) {
         if (!Array.isArray(input.items)) {
             errors.push({ path: 'items', field: null, message: 'items must be an array.' });
+        } else if (input.items.length > MAX_ITEMS) {
+            errors.push({ path: 'items', field: null, message: `An invoice can have at most ${MAX_ITEMS} line items.` });
         } else {
             data.items = input.items.map((item, index) => {
+                if (!item || typeof item !== 'object' || Array.isArray(item)) {
+                    errors.push({ path: `items[${index}]`, field: null, message: `items[${index}] must be an object with description, quantity and unitPrice.` });
+                }
                 const source = item && typeof item === 'object' ? item : {};
                 const quantity = readNumber(source.quantity ?? source.qty);
                 const unitPrice = readNumber(source.unitPrice ?? source.price);
@@ -196,7 +211,7 @@ export function normalizeInput(input) {
                     errors.push({ path: `items[${index}].unitPrice`, field: null, message: `items[${index}].unitPrice must be a number of 0 or more.` });
                 }
                 return {
-                    description: String(source.description ?? '').trim(),
+                    description: String(source.description ?? '').trim().slice(0, MAX_TEXT_LENGTH),
                     quantity: quantity ?? 1,
                     unitPrice: unitPrice ?? 0
                 };
@@ -283,6 +298,15 @@ export function summarize(data) {
     };
 }
 
+/**
+ * Add "field is required" errors to input errors, skipping paths already reported.
+ */
+function withMissing(errors, combined) {
+    const reported = new Set(errors.map((error) => error.path.replace(/\[.*$/, '')));
+    const missing = getValidationErrors(combined).filter((error) => !reported.has(error.path));
+    return [...errors, ...missing];
+}
+
 function round2(value) {
     return Math.round((value + Number.EPSILON) * 100) / 100;
 }
@@ -319,6 +343,30 @@ function toInputShape(data) {
  */
 export function createAgentApi(app) {
     /**
+     * Work out the invoice that input would produce, without applying it.
+     * In merge mode, when the form still holds the last generated invoice
+     * and no number is sent, move on to the next number and today's date,
+     * so that billing a new customer does not reuse the last invoice's number.
+     */
+    function prepare(input, mode) {
+        const { data: partial, errors } = normalizeInput(input);
+        let base;
+        if (mode === 'merge') {
+            base = getDataFromForm();
+            const sentInvoice = partial.invoice || {};
+            const lastNumber = app.lastInvoiceNumber();
+            if (sentInvoice.number === undefined && lastNumber && base.invoice.number === lastNumber) {
+                base.invoice.number = app.nextInvoiceNumber();
+                base.invoice.date = todayIso();
+                base.invoice.dueDate = '';
+            }
+        } else {
+            base = blankInvoice(app.nextInvoiceNumber());
+        }
+        return { combined: combine(base, partial), errors };
+    }
+
+    /**
      * Put agent input into the form.
      * @param {Object} input - Invoice input
      * @param {Object} [options]
@@ -327,18 +375,19 @@ export function createAgentApi(app) {
      */
     function fill(input, options = {}) {
         const mode = options.mode === 'merge' ? 'merge' : 'replace';
-        const { data: partial, errors } = normalizeInput(input);
+        const { combined, errors } = prepare(input, mode);
         if (errors.length > 0) {
-            return { ok: false, applied: false, errors };
+            // Report everything at once: bad values and fields still missing
+            return { ok: false, applied: false, errors: withMissing(errors, combined) };
         }
-        const base = mode === 'merge' ? getDataFromForm() : blankInvoice(app.nextInvoiceNumber());
-        const combined = combine(base, partial);
-        app.applyData(combined);
+        const backedUp = app.backupDraft();
+        app.applyData(combined, { source: 'agent', backedUp });
         const current = getDataFromForm();
         return {
             ok: true,
             applied: true,
             mode,
+            previousDraftSaved: backedUp,
             missing: getValidationErrors(current),
             summary: summarize(current)
         };
@@ -366,18 +415,31 @@ export function createAgentApi(app) {
         return { data, errors };
     }
 
+    const pdfError = (error) => ({
+        ok: false,
+        errors: [{ path: '', field: null, message: `The PDF could not be created: ${error?.message || error}` }]
+    });
+
     async function getPdf() {
         const { data, errors } = requireValid();
         if (errors.length > 0) return { ok: false, errors };
-        const base64 = await getPdfBase64(data);
-        return { ok: true, filename: getPdfFilename(data), mimeType: 'application/pdf', base64 };
+        try {
+            const base64 = await getPdfBase64(data);
+            return { ok: true, filename: getPdfFilename(data), mimeType: 'application/pdf', base64 };
+        } catch (error) {
+            return pdfError(error);
+        }
     }
 
     async function downloadPdf() {
         const { data, errors } = requireValid();
         if (errors.length > 0) return { ok: false, errors };
-        await downloadPDF();
-        return { ok: true, filename: getPdfFilename(data) };
+        try {
+            const filename = await savePdf(data);
+            return { ok: true, filename };
+        } catch (error) {
+            return pdfError(error);
+        }
     }
 
     return {
@@ -388,15 +450,14 @@ export function createAgentApi(app) {
             const data = getDataFromForm();
             return { invoice: toInputShape(data), summary: summarize(data), missing: getValidationErrors(data) };
         },
-        validate: (input) => {
+        validate: (input, options = {}) => {
             if (input === undefined) {
-                const data = getDataFromForm();
-                return { ok: getValidationErrors(data).length === 0, errors: getValidationErrors(data) };
+                const errors = getValidationErrors(getDataFromForm());
+                return { ok: errors.length === 0, errors };
             }
-            const { data: partial, errors } = normalizeInput(input);
-            if (errors.length > 0) return { ok: false, errors };
-            const missing = getValidationErrors(combine(blankInvoice(app.nextInvoiceNumber()), partial));
-            return { ok: missing.length === 0, errors: missing };
+            const { combined, errors } = prepare(input, options.mode === 'merge' ? 'merge' : 'replace');
+            const allErrors = errors.length > 0 ? withMissing(errors, combined) : getValidationErrors(combined);
+            return { ok: allErrors.length === 0, errors: allErrors };
         },
         fill,
         generate,
@@ -456,7 +517,7 @@ export function getWebMcpTools(api) {
         {
             name: 'fill_invoice',
             title: 'Fill invoice form',
-            description: 'Fill the Rebill invoice form without generating it, so the user can review. Totals are calculated for you. Returns the totals and anything still missing.',
+            description: 'Fill the Rebill invoice form without generating it, so the user can review. Totals are calculated for you. The user\'s previous draft is kept and can be restored. Returns the totals and anything still missing.',
             inputSchema: fillSchema,
             execute: async (args) => {
                 const { input, options } = splitMode(args);
@@ -466,7 +527,7 @@ export function getWebMcpTools(api) {
         {
             name: 'generate_invoice',
             title: 'Generate invoice',
-            description: 'Fill the form (if fields are given), validate, show the invoice preview and save it to the user\'s local history. Call with no fields to generate what is already in the form. Then call download_invoice_pdf to save the PDF.',
+            description: 'Fill the form (if fields are given), validate, show the invoice preview and save it to the user\'s local history, replacing any saved invoice with the same number. Call with no fields to generate what is already in the form. Then call download_invoice_pdf to save the PDF.',
             inputSchema: fillSchema,
             execute: async (args) => {
                 const { input, options } = splitMode(args);
@@ -489,6 +550,7 @@ export function getWebMcpTools(api) {
                 const downloaded = await api.downloadPdf();
                 if (!downloaded.ok || !args?.include_base64) return toolResult(downloaded);
                 const pdf = await api.getPdf();
+                if (!pdf.ok) return toolResult(pdf);
                 return toolResult({ ...downloaded, base64: pdf.base64, mimeType: pdf.mimeType });
             }
         }
@@ -528,64 +590,68 @@ export async function registerWebMcpTools(api) {
 }
 
 /**
- * Decode an invoice from a prefill link.
- * Accepts #invoice=<url-encoded JSON> or #invoice=<base64url JSON>, plus
- * optional generate=1 and mode=merge. Put invoice= last if the JSON is not
- * URL-encoded, since raw JSON may itself contain "&".
+ * Decode an invoice from a prefill link: #invoice=<url-encoded JSON> or
+ * #invoice=<base64url JSON>. Links only ever fill the form; they cannot
+ * generate the invoice or merge with saved details.
  * @param {string} hash - location.hash
- * @returns {null|{input?: Object, error?: string, generate: boolean, mode: string}}
+ * @returns {null|{input?: Object, error?: string}}
  */
 export function parsePrefillHash(hash) {
     if (!hash || hash.length < 2) return null;
     const raw = hash.slice(1);
-    const marker = raw.search(/(^|&)invoice=/);
-    if (marker === -1) return null;
+    const match = raw.match(/(^|&)invoice=/);
+    if (!match) return null;
+    const value = raw.slice(match.index + match[0].length);
 
-    const start = raw.indexOf('invoice=', marker) + 'invoice='.length;
-    let value = raw.slice(start);
-    const before = raw.slice(0, marker);
-
-    // Options may also come after an encoded invoice value
-    const options = new URLSearchParams(before);
-    value = value.replace(/&(generate|mode)=([^&]*)/g, (match, key, optionValue) => {
-        options.set(key, optionValue);
-        return '';
-    });
-
-    const generate = ['1', 'true', 'yes'].includes((options.get('generate') || '').toLowerCase());
-    const mode = options.get('mode') === 'merge' ? 'merge' : 'replace';
-
-    const candidates = [];
-    try {
-        candidates.push(decodeURIComponent(value));
-    } catch (error) {
-        // A raw "%" in the JSON (e.g. "10% off"): decode only the valid
-        // %XX runs the browser added, such as %20 and %22
-        candidates.push(value.replace(/(%[0-9A-Fa-f]{2})+/g, (run) => {
-            try {
-                return decodeURIComponent(run);
-            } catch (innerError) {
-                return run;
-            }
-        }));
-    }
-    candidates.push(value);
-
-    for (const text of candidates) {
+    const decodings = (text) => {
+        const results = [];
         try {
-            return { input: JSON.parse(text), generate, mode };
+            results.push(decodeURIComponent(text));
         } catch (error) {
-            // not JSON; try the next form
+            // A raw "%" in the JSON (e.g. "10% off"): decode only the valid
+            // %XX runs the browser added, such as %20 and %22
+            results.push(text.replace(/(%[0-9A-Fa-f]{2})+/g, (run) => {
+                try {
+                    return decodeURIComponent(run);
+                } catch (innerError) {
+                    return run;
+                }
+            }));
         }
-    }
+        results.push(text);
+        return results;
+    };
 
-    try {
-        const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
-        const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
-        const bytes = Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
-        const text = new TextDecoder().decode(bytes);
-        return { input: JSON.parse(text), generate, mode };
-    } catch (error) {
-        return { error: 'The invoice in this link could not be read. It must be URL-encoded JSON or base64url JSON.', generate, mode };
+    const tryParse = (text) => {
+        for (const candidate of decodings(text)) {
+            try {
+                const parsed = JSON.parse(candidate);
+                if (parsed && typeof parsed === 'object') return parsed;
+            } catch (error) {
+                // not JSON in this form
+            }
+        }
+        try {
+            const base64 = text.replace(/-/g, '+').replace(/_/g, '/');
+            const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+            const bytes = Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+            const parsed = JSON.parse(new TextDecoder().decode(bytes));
+            if (parsed && typeof parsed === 'object') return parsed;
+        } catch (error) {
+            // not base64 JSON either
+        }
+        return undefined;
+    };
+
+    let input = tryParse(value);
+    // Ignore other parameters after an encoded invoice, e.g. &utm_source=x
+    let rest = value;
+    while (input === undefined && /&[\w-]+=[^&]*$/.test(rest)) {
+        rest = rest.replace(/&[\w-]+=[^&]*$/, '');
+        input = tryParse(rest);
     }
+    if (input === undefined) {
+        return { error: 'The invoice in this link could not be read. It must be URL-encoded JSON or base64url JSON.' };
+    }
+    return { input };
 }

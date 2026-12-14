@@ -63,7 +63,7 @@ export function setEmailLink(id, email) {
     if (email && email.trim()) {
         el.innerHTML = '';
         const link = document.createElement('a');
-        link.href = `mailto:${escapeHtml(email.trim())}`;
+        link.href = `mailto:${email.trim()}`;
         link.textContent = email.trim();
         link.style.color = 'inherit';
         link.style.textDecoration = 'none';
@@ -86,7 +86,7 @@ export function setPhoneLink(id, phone) {
         const link = document.createElement('a');
         // Remove spaces and special chars for tel: link
         const cleanPhone = phone.trim().replace(/[\s\-\(\)]/g, '');
-        link.href = `tel:${escapeHtml(cleanPhone)}`;
+        link.href = `tel:${cleanPhone}`;
         link.textContent = phone.trim();
         link.style.color = 'inherit';
         link.style.textDecoration = 'none';

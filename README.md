@@ -45,7 +45,7 @@ Agents can fill in, generate and download invoices without clicking through the 
 
 - **WebMCP tools**: in browsers that support [WebMCP](https://github.com/webmachinelearning/webmcp), the page registers `get_invoice`, `fill_invoice`, `generate_invoice` and `download_invoice_pdf`.
 - **JavaScript API**: `window.rebill.generate(input)`, `getPdf()` (base64 PDF), `fill()`, `validate()` and more, for Playwright, Puppeteer and extensions.
-- **Prefill links**: `https://rebill.mrjl.dev/#generate=1&invoice=<URL-encoded JSON>` opens Rebill with the invoice filled in and generated. The data stays in the URL fragment, which is never sent to the server.
+- **Prefill links**: `https://rebill.mrjl.dev/#invoice=<URL-encoded JSON>` opens Rebill with the form filled in for the user to check and generate. The data stays in the URL fragment, which is never sent to the server. Links never generate an invoice or merge with the user's saved details.
 - **The form**: every field has a label and a stable `id`/`name`, and errors are shown on the page instead of in `alert()` dialogs.
 
 The input format is in [`schema/invoice-input.v1.json`](schema/invoice-input.v1.json), and [`llms.txt`](llms.txt) has full instructions with examples.

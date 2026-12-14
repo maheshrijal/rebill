@@ -69,7 +69,23 @@ export function addItemRow(item = {}) {
     row.appendChild(removeBtn);
 
     container.appendChild(row);
-    relabelItemRows();
+    labelItemRow(row, container.querySelectorAll('.item-row').length);
+}
+
+/**
+ * Give one line item's fields numbered accessible names ("Item 2 quantity")
+ * @param {HTMLElement} row - The .item-row
+ * @param {number} n - Its 1-based position
+ */
+function labelItemRow(row, n) {
+    const label = (selector, text) => {
+        const el = row.querySelector(selector);
+        if (el) el.setAttribute('aria-label', text);
+    };
+    label('.item-description', `Item ${n} description`);
+    label('.item-quantity', `Item ${n} quantity`);
+    label('.item-unit-price', `Item ${n} unit price`);
+    label('.remove-item', `Remove item ${n}`);
 }
 
 /**
@@ -77,19 +93,7 @@ export function addItemRow(item = {}) {
  * ("Item 2 quantity"), so screen readers and agents can tell rows apart.
  */
 export function relabelItemRows() {
-    const rows = document.querySelectorAll('#itemsContainer .item-row');
-    rows.forEach((row, index) => {
-        const n = index + 1;
-        const label = (selector, text) => {
-            const el = row.querySelector(selector);
-            if (el) el.setAttribute('aria-label', `Item ${n} ${text}`);
-        };
-        label('.item-description', 'description');
-        label('.item-quantity', 'quantity');
-        label('.item-unit-price', 'unit price');
-        const remove = row.querySelector('.remove-item');
-        if (remove) remove.setAttribute('aria-label', `Remove item ${n}`);
-    });
+    document.querySelectorAll('#itemsContainer .item-row').forEach((row, index) => labelItemRow(row, index + 1));
 }
 
 /**

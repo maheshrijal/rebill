@@ -5,6 +5,7 @@
 
 import { getDataFromForm } from './form.js';
 import { formatCurrency, formatDate } from './formatters.js';
+import { showStatus } from './status.js';
 
 /**
  * Generate PDF Document Definition from data
@@ -271,6 +272,44 @@ export function getPdfBase64(data) {
 }
 
 /**
+ * Render the invoice PDF as a Blob.
+ * @param {Object} data - Invoice data
+ * @returns {Promise<Blob>}
+ */
+function getPdfBlob(data) {
+    return new Promise((resolve, reject) => {
+        try {
+            if (typeof pdfMake === 'undefined') {
+                throw new Error('The PDF library has not loaded yet.');
+            }
+            pdfMake.createPdf(generateDocumentDefinition(data)).getBlob(resolve);
+        } catch (error) {
+            reject(error);
+        }
+    });
+}
+
+/**
+ * Create the invoice PDF and save it through the browser's download.
+ * Rejects if the PDF cannot be made, so callers can report it.
+ * @param {Object} data - Invoice data
+ * @returns {Promise<string>} The file name
+ */
+export async function savePdf(data) {
+    const filename = getPdfFilename(data);
+    const blob = await getPdfBlob(data);
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    return filename;
+}
+
+/**
  * Generate PDF and download it
  */
 export async function downloadPDF() {
@@ -285,16 +324,10 @@ export async function downloadPDF() {
     }
 
     try {
-        const data = getDataFromForm();
-        const docDefinition = generateDocumentDefinition(data);
-        const filename = getPdfFilename(data);
-
-        // Create and download
-        pdfMake.createPdf(docDefinition).download(filename);
-
+        await savePdf(getDataFromForm());
     } catch (error) {
         console.error('Error generating PDF:', error);
-        alert('Error generating PDF. Please try again.');
+        showStatus('Error generating PDF. Please try again.', { type: 'error', scroll: true });
     } finally {
         // Restore button if it exists
         if (downloadBtn) {
@@ -316,15 +349,8 @@ export async function shareInvoice() {
 
     try {
         const data = getDataFromForm();
-        const docDefinition = generateDocumentDefinition(data);
         const filename = getPdfFilename(data);
-
-        // Generate Blob
-        const blob = await new Promise((resolve) => {
-            pdfMake.createPdf(docDefinition).getBlob((pdfBlob) => {
-                resolve(pdfBlob);
-            });
-        });
+        const blob = await getPdfBlob(data);
 
         const file = new File([blob], filename, { type: 'application/pdf' });
 
@@ -336,7 +362,7 @@ export async function shareInvoice() {
             });
         } else {
             // Fallback: download
-            pdfMake.createPdf(docDefinition).download(filename);
+            await savePdf(data);
 
             if (!navigator.share) {
                 console.log('Web Share API not available, downloaded file instead');
@@ -345,7 +371,7 @@ export async function shareInvoice() {
     } catch (error) {
         if (error.name !== 'AbortError') {
             console.error('Error sharing invoice:', error);
-            alert('Error sharing invoice. Please try downloading instead.');
+            showStatus('Error sharing invoice. Please try downloading instead.', { type: 'error', scroll: true });
         }
     } finally {
         if (shareBtn) {
